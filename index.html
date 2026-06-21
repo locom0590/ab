@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+    <title>FTR VR - Klinik Güncel</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background-color: #000; font-family: sans-serif; user-select: none; }
+        #overlay { position: absolute; width: 100%; height: 100%; background: rgba(10, 15, 25, 0.98); z-index: 10; display: flex; flex-direction: column; justify-content: center; align-items: center; color: white; text-align: center; padding: 20px; box-sizing: border-box; }
+        .config-group { background: rgba(255,255,255,0.05); padding: 15px; border-radius: 8px; margin: 10px 0; width: 320px; border: 1px solid rgba(255,255,255,0.1); }
+        .config-title { font-weight: bold; font-size: 14px; margin-bottom: 8px; color: #bdc3c7; }
+        .control-row { display: flex; justify-content: space-between; align-items: center; }
+        .btn-calib { background: #34495e; color: white; border: none; font-size: 18px; width: 35px; height: 35px; border-radius: 4px; cursor: pointer; }
+        .value-disp { font-size: 16px; font-weight: bold; min-width: 70px; color: #2ecc71; }
+        select { padding: 10px; font-size: 15px; border-radius: 6px; background: #1a252f; color: white; width: 100%; }
+        button#startButton { padding: 16px 32px; font-size: 20px; background-color: #2ecc71; border: none; border-radius: 8px; cursor: pointer; color: white; margin-top: 15px; width: 320px; }
+        #vr-divider { position: absolute; left: 50%; top: 0; width: 2px; height: 100%; background-color: rgba(255,255,255,0.15); z-index: 5; display: none; }
+        .feedback-container { position: absolute; top: 50%; transform: translateY(-50%); width: 50%; height: 200px; display: none; justify-content: center; align-items: center; font-size: 100px; font-weight: bold; z-index: 4; pointer-events: none; }
+        #feedback-left { left: 0; } #feedback-right { left: 50%; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+    <div id="overlay">
+        <h2>Klinik Kalibrasyon</h2>
+        <div class="config-group">
+            <div class="config-title">Protokol</div>
+            <select id="levelSelect"><option value="L0">Seviye 0</option><option value="L1">Seviye 1</option></select>
+        </div>
+        <div class="config-group">
+            <div class="config-title">Hız</div>
+            <div class="control-row"><button class="btn-calib" onclick="adjustSpeed(-0.01)">-</button><span id="speedDisplay" class="value-disp">x1.20</span><button class="btn-calib" onclick="adjustSpeed(0.01)">+</button></div>
+        </div>
+        <div class="config-group">
+            <div class="config-title">Tolerans</div>
+            <div class="control-row"><button class="btn-calib" onclick="adjustTolerance(-1)">-</button><span id="toleranceDisplay" class="value-disp">±8°</span><button class="btn-calib" onclick="adjustTolerance(1)">+</button></div>
+        </div>
+        <button id="startButton">BAŞLAT</button>
+    </div>
+    <div id="vr-divider"></div>
+    <div id="feedback-left" class="feedback-container"></div>
+    <div id="feedback-right" class="feedback-container"></div>
+
+    <script>
+        let dropSpeed = 0.048, centerTolerance = 8, isWaitingForCenter = true, isPlaying = false, totalScore = 0;
+        let bird, leftNest, rightNest, slalom;
+        let scene, cameraL, cameraR, renderer;
+        let currentStage = 0, stageSuccessCount = 0, selectedLevel = "L0";
+        let startTime, stage5Time = 0;
+
+        function adjustSpeed(a) { dropSpeed = Math.max(0.01, dropSpeed + a * 0.04); document.getElementById('speedDisplay').innerText = 'x' + (dropSpeed/0.04).toFixed(2); }
+        function adjustTolerance(a) { centerTolerance = Math.max(3, centerTolerance + a); document.getElementById('toleranceDisplay').innerText = '±' + centerTolerance + '°'; }
+
+        document.getElementById('startButton').addEventListener('click', () => {
+            selectedLevel = document.getElementById('levelSelect').value;
+            document.getElementById('overlay').style.display = 'none';
+            document.getElementById('vr-divider').style.display = 'block';
+            startTime = performance.now();
+            init();
+        });
+
+        function init() {
+            renderer = new THREE.WebGLRenderer({antialias:true}); renderer.setSize(window.innerWidth, window.innerHeight); document.body.appendChild(renderer.domElement);
+            scene = new THREE.Scene(); scene.background = new THREE.Color(0x1a252f);
+            bird = new THREE.Mesh(new THREE.SphereGeometry(0.4), new THREE.MeshBasicMaterial({color: 0xffd700})); scene.add(bird);
+            leftNest = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.6), new THREE.MeshBasicMaterial({color: 0xffd700})); leftNest.position.set(-2.5, -3.5, 0); scene.add(leftNest);
+            rightNest = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.6), new THREE.MeshBasicMaterial({color: 0xffd700})); rightNest.position.set(2.5, -3.5, 0); scene.add(rightNest);
+            slalom = new THREE.Mesh(new THREE.BoxGeometry(0.5, 2, 0.5), new THREE.MeshBasicMaterial({color: 0xffffff})); slalom.visible = false; scene.add(slalom);
+            cameraL = new THREE.PerspectiveCamera(90, window.innerWidth/2/window.innerHeight, 0.1, 1000); cameraL.position.set(-0.15, 0, 7);
+            cameraR = new THREE.PerspectiveCamera(90, window.innerWidth/2/window.innerHeight, 0.1, 1000); cameraR.position.set(0.15, 0, 7);
+            isPlaying = true; animate();
+        }
+
+        function animate() {
+            if(!isPlaying) return; requestAnimationFrame(animate);
+            if(!isWaitingForCenter) {
+                bird.position.y -= dropSpeed;
+                // Stage 5: Düşüşte gri
+                if(selectedLevel === "L1" && currentStage === 5) bird.material.color.setHex(0x7f8c8d);
+                // Stage 4: Slalom
+                if(selectedLevel === "L1" && currentStage === 4 && bird.position.y < 1 && bird.position.y > -1) {
+                    slalom.visible = true;
+                    if(Math.abs(bird.position.x) < 0.6) bird.position.x += 0.05;
+                } else { slalom.visible = false; }
+            } else if(selectedLevel === "L1" && currentStage === 5) {
+                bird.material.color.setHex(0xffd700); // Stage 5 beklemede renkli
+            }
+            renderer.setScissorTest(true);
+            renderer.setScissor(0,0,window.innerWidth/2, window.innerHeight); renderer.render(scene, cameraL);
+            renderer.setScissor(window.innerWidth/2,0,window.innerWidth/2, window.innerHeight); renderer.render(scene, cameraR);
+        }
+    </script>
+</body>
+</html>
